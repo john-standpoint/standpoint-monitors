@@ -59,6 +59,32 @@ name: Probe · fast (best-effort, ~hourly in practice)
 # --deadman is passed here, on the most frequent suite, and why a missing
 # DEADMAN_URL_FAST is a hard failure rather than a skipped step.
 #
+# ⚠ 2026-11-18 [claim-b7c2] — "THE ONLY THING THAT CATCHES IT" WAS TOO STRONG,
+# AND "REPOSITORY INACTIVITY" MEANS COMMITS, NOT RUNS. The first time the limit
+# came due, GitHub mailed the repository owner beforehand: four mails on
+# 18 Nov 2026, one per scheduled workflow, each titled "... workflow in
+# john-standpoint/standpoint-monitors will be disabled soon". The last commit
+# was 00bf976 on 24 Sep 2026, so they arrived on day 55 of 60. One observation,
+# not a promise: do not size anything from "GitHub warns five days ahead".
+#
+# What that teaches about this repository specifically:
+#   - The probe ran about hourly through all 55 days and none of it counted.
+#     A monitor that is healthy and needs no changes is exactly the repository
+#     this rule disables. Stability is what triggers it.
+#   - ALL FOUR workflows carry a schedule (fast, daily, weekly, tests), so all
+#     four are disabled together. Only fast and daily have a dead-man's switch.
+#   - Not verified: whether the external cron-job.org dispatch can still start
+#     a workflow that GitHub has disabled. Assume it cannot.
+#   - The remedy used was one ordinary commit (this note), which resets the
+#     clock for every workflow at once. The mail's own "Manage workflow" button
+#     does the same per workflow, four clicks instead of one push.
+#   - Deliberately NOT added: a keepalive job that re-enables the workflows
+#     through the API. It needs `actions: write` in a repository whose
+#     workflows are read-only on purpose, and it automates around a platform
+#     rule. The mail plus the two switches are enough; the cost is one commit
+#     per quiet stretch.
+# The dead-man's switch remains what catches it if the mail is missed.
+#
 # ---------------------------------------------------------------------------
 # ⚠⚠ 2026-08-31 — THE MEASUREMENT ABOVE NO LONGER DESCRIBES GITHUB. READ ON
 # BEFORE SIZING ANYTHING FROM IT.

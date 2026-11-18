@@ -54,6 +54,17 @@ one with nothing to report. The dead-man's switch is the only thing that catches
 which is why `--deadman` runs on the most frequent suite and why a missing dead-man URL
 is a **hard failure** rather than a skipped step.
 
+⚠ **"Inactivity" means commits, not runs — and GitHub does warn first (observed once,
+2026-11-18).** After 55 days without a commit (last one `00bf976`, 24 Sep 2026), GitHub
+mailed the repository owner four times, once per scheduled workflow: *"… will be disabled
+soon"*. The probe ran about hourly throughout and none of it counted — a monitor that is
+healthy and needs no changes is exactly the repository this rule disables. **All four
+workflows carry a schedule, so all four go together; only fast and daily have a switch.**
+The remedy is one ordinary commit, which resets the clock for all of them (or the mail's
+*Manage workflow* button, once per workflow). The switch is what catches it if the mail is
+missed. Detail and the reasons no keepalive job was added: the header of
+`.github/workflows/probe-fast.yml`.
+
 ⚠ **As of 2026-08-31 `probe-daily` has its own switch too** — see *Secrets* for why that is
 not the masking bug the original one-suite rule was guarding against. ⚠ **And the fast
 suite's switch is now also fed by an external hourly trigger (cron-job.org), so a green

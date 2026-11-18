@@ -146,7 +146,8 @@ and alerts forever.
 This is the part that notices when **the probe itself stops**. GitHub disables
 scheduled workflows after 60 days of repository inactivity — no run, no failure, no
 mail — and a monitoring system that has stopped monitoring looks exactly like one with
-nothing to report.
+nothing to report. (GitHub does mail a warning a few days *before* disabling, observed
+2026-11-18; see the README. Nothing arrives once it has happened.)
 
 1. Sign up free at <https://healthchecks.io> and create a check:
    - **Name:** `standpoint-monitors fast probe`
