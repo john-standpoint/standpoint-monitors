@@ -7,3 +7,6 @@ node_modules/
 # ship.sh renames it to this after committing. Without this line the NEXT ship's
 # `git add -A` commits the previous message file (found 2026-09-11 [claim-e7a2]).
 .ship-msg.sent
+
+# Strike memory written by probe.mjs --strikes; carried between runs by actions/cache, never committed.
+.state/

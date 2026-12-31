@@ -242,6 +242,39 @@ real inbox — and on 2026-08-20 it settled it in the negative. **That is exactl
 step exists**, and why "it should appear in the mail" was never a safe thing to write
 down.
 
+## ⚠ Two strikes for Infomaniak, and why (since 2026-12-31)
+
+From 16 to 20 December 2026 the fast probe went red 11 times, every time a
+connection timeout on Infomaniak's 185.125.27.166, every time green on the next
+run, while the sites loaded normally from Geneva. Asked, Infomaniak's helpdesk
+replied (31 Dec): GitHub's runners use Microsoft Azure addresses shared with a
+lot of automated and malicious traffic, so their security systems block some of
+them **temporarily**; it is not geographic filtering, and on shared hosting
+nothing can be whitelisted.
+
+So, in `probe.mjs`:
+
+- **A host that drops the runner costs one fetch per pass, not one per URL.**
+  After the first connection-level failure, later URLs on the same hostname are
+  marked unreachable without a network attempt; the re-check starts fresh. This
+  is what stops the daily job being killed at `timeout-minutes` with no alert,
+  which happened on 16 and 17 December.
+- **A connection failure on an Infomaniak host is held once, then pages.**
+  Hosts: `standpoint.ch`, `chartingyourretirementjourney.com`,
+  `storybuilding.standpoint.ch`. Classes: TIMEOUT, REFUSED, RESET, UNREACHABLE.
+  A page-level check pages on the 2nd consecutive run; a warning-level check on
+  the 7th (a week of daily runs). A held failure is printed, annotated as a
+  notice, and recorded on the healthchecks CLEAR ping; it is never dropped.
+- **Never held:** an HTTP status the server sent, a wrong body, DNS, TLS, and
+  anything on scan.standpoint.ch (Vercel).
+- **Memory between runs** is `.state/strikes-<suite>.json`, carried by
+  `actions/cache` in `probe-fast.yml` and `probe-daily.yml` (`--strikes`).
+  ⚠ **Missing memory pages at once**, exactly as before the rule, and the log
+  says `STRIKE MEMORY MISSING`. Expected on the first run after a deploy; on
+  every run it means the cache step is broken.
+- **The cost:** a real Infomaniak outage reaches John one run later, about an
+  hour on the fast suite.
+
 ## What is checked
 
 1. **Homepage is the live build.** Canonical on `standpoint.ch`, `index, follow`, no
