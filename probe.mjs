@@ -27,6 +27,7 @@
  * switch is not optional garnish.
  */
 
+import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import process from "node:process";
@@ -62,7 +63,8 @@ import {
  */
 const liveOrigin = () => new URL(TARGETS.home).origin;
 
-const TARGETS = {
+/* Exported for the tests, which build a fully healthy estate from them. */
+export const TARGETS = {
   home: "https://standpoint.ch/",
   robots: "https://standpoint.ch/robots.txt",
   availability: "https://standpoint.ch/api/availability.php",
@@ -112,7 +114,7 @@ const TARGETS = {
  * printed on the book's copyright page, and a checker should test the string a
  * reader will type. The .htaccess rule is anchored `/?$` so both forms work.
  */
-const REDIRECT_RULES = [
+export const REDIRECT_RULES = [
   { from: "/companies/", want: "/charter/" },
   { from: "/independent-consultants/", want: "/charter/" },
   { from: "/a-little-about-me/", want: "/about-me/" },
@@ -290,6 +292,118 @@ const RETRY_DELAY_MS = 4_000;
 const CONFIRM_DELAY_MS = 60_000;
 const CONFIRM_ATTEMPTS = 1;
 
+/*
+ * ⚠⚠ ONE UNREACHABLE HOST IS ONE OBSERVATION, NOT TWENTY. Added 2026-12-31
+ * [claim-9d1f].
+ *
+ * The daily runs of 16 and 17 December were not red — they were CANCELLED.
+ * Infomaniak was dropping packets from the runner, and the daily suite fetches
+ * about twenty-six URLs on that one server. Each one spent three 5 s connect
+ * attempts plus two 4 s retry pauses, then a one-minute re-check, and GitHub
+ * killed the job at timeout-minutes. A killed job runs no further step: no
+ * alert body, no annotation, no dead-man ping. The worst Infomaniak moment of
+ * the month produced the least information — the exact shape this repository
+ * exists to remove, and the open item "daily can outrun timeout-minutes"
+ * (2026-09-11) happening for real.
+ *
+ * So once a fetch fails at the CONNECTION level — the server never answered,
+ * or its name never resolved — every later URL on the same hostname in the same
+ * pass is marked unreachable without touching the network. The re-check a
+ * minute later starts fresh: if the host answers, the skipped URLs are fetched
+ * normally then.
+ *
+ * ⚠ CONNECTION-LEVEL ONLY. A whole-request timeout (TimeoutError), a reset
+ * mid-response or a TLS failure can belong to ONE path — a slow PHP endpoint, a
+ * broken redirect target — and skipping the host's other URLs on that evidence
+ * would hide answers the server is perfectly able to give.
+ */
+const HOST_LEVEL_CODES = new Set([
+  "ECONNREFUSED", "ETIMEDOUT", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT",
+  "ENOTFOUND", "EAI_AGAIN", "EAI_NONAME", "EAI_FAIL",
+]);
+
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+};
+
+/* The class a transport failure was given — the first word of its description. */
+const transportKlass = (response) => String(response?.transportError ?? "").match(/^[A-Z]+(?: CAUSE)?/)?.[0] ?? "NO CAUSE";
+
+/*
+ * Real failures carry `transportCodes`; canned ones in tests carry only the
+ * prose, so the codes are read back out of it as a fallback.
+ */
+export function hostLevelFailure(response) {
+  if (!response || response.status !== 0) return false;
+  const codes = response.transportCodes ?? String(response.transportError ?? "").match(/\b(?:E[A-Z]+|UND_ERR_[A-Z_]+)\b/g) ?? [];
+  return codes.some((code) => HOST_LEVEL_CODES.has(code));
+}
+
+/*
+ * The stand-in for a fetch that was not made. It keeps the class of the
+ * failure it inherits (so strikes and alerts treat it like the real one) and
+ * says in words that it was NOT attempted — a skipped URL must never read as
+ * if it had been tried and failed on its own.
+ */
+function skippedResponse(host, down) {
+  const klass = transportKlass(down);
+  const brief = down.transportBrief ?? down.transportError;
+  return {
+    status: 0,
+    body: "",
+    ms: 0,
+    attempts: 0,
+    skipped: true,
+    transportCodes: down.transportCodes,
+    transportError: `${klass} — not attempted: ${host} was already unreachable earlier in this pass (${brief})`,
+    transportBrief: `${klass} — not attempted, ${host} already unreachable`,
+  };
+}
+
+/*
+ * ⚠⚠ TWO STRIKES FOR INFOMANIAK, BECAUSE INFOMANIAK SAID SO. Added 2026-12-31
+ * [claim-9d1f], on John's go-ahead.
+ *
+ * Asked about the December failures, Infomaniak's helpdesk answered (31 Dec):
+ * GitHub's runners use Microsoft Azure addresses shared with a great deal of
+ * automated and malicious traffic, so their security systems TEMPORARILY block
+ * some of those addresses; it is not geographic filtering and not a permanent
+ * block of Azure; and on shared hosting nothing can be whitelisted.
+ *
+ * That matches the record: 11 red fast runs from 16 to 20 December, every one
+ * a connection timeout on 185.125.27.166, every one green on the next run, and
+ * the sites loading normally from Geneva at the same moments. Each one mailed
+ * John about an outage that a visitor never saw.
+ *
+ * So a CONNECTION failure on an Infomaniak host is held quietly the first time
+ * and pages on the next consecutive run. A held failure is printed, recorded on
+ * the healthchecks CLEAR ping (event log, no mail) and annotated as a notice —
+ * it is never simply dropped.
+ *
+ * ⚠ WHAT IS NOT HELD, EVER: an HTTP status the server actually sent, a wrong
+ * body, a DNS or TLS failure (those are configuration, not a firewall), and
+ * anything on a host outside this list — scan.standpoint.ch is on Vercel and
+ * pages on the first failure exactly as before.
+ *
+ * ⚠ THE COST, STATED: a real Infomaniak outage now reaches John one run later
+ * — about an hour on the fast suite.
+ *
+ * ⚠ WARNINGS WAIT LONGER. A warning-level check that cannot connect (in
+ * practice the storybuilding.standpoint.ch redirect, unreachable from GitHub on
+ * 19-21 and 28-29 December while it answered from Geneva) is held until SEVEN
+ * consecutive runs — a week of daily runs. Before this, each one turned the
+ * daily run red, which knocked the daily dead-man's switch into DOWN, where it
+ * can no longer warn that the probe itself has stopped. Seven, not "never": a
+ * redirect that is truly gone still surfaces, a week later.
+ */
+export const INFOMANIAK_HOSTS = new Set(["standpoint.ch", "chartingyourretirementjourney.com", "storybuilding.standpoint.ch"]);
+const HOLDABLE_CLASSES = new Set(["TIMEOUT", "REFUSED", "RESET", "UNREACHABLE"]);
+export const STRIKES_TO_PAGE = { [PAGE]: 2, [WARN]: 7 };
+
 /* ------------------------------------------------------------------------ *
  * Suites
  * ------------------------------------------------------------------------ */
@@ -420,6 +534,8 @@ export async function fetchWithRetry(url, options = {}) {
     ms: failedAfterMs.at(-1) ?? 0,
     attempts,
     transportClass: described.klass,
+    /* The raw codes, so the run can tell a host-level failure from a per-URL one without re-parsing prose. */
+    transportCodes: described.codes,
     transportError: `${described.text} · ${attempts} attempt(s), failed after ${failedAfterMs.join("/")} ms`,
     /* The same facts without the prose — used where a second failure is appended to a first. */
     transportBrief: `${described.klass}${described.codes.length ? ` [${described.codes.join(", ")}]` : ""} · ${attempts} attempt(s), failed after ${failedAfterMs.join("/")} ms`,
@@ -524,23 +640,35 @@ async function runPass(suite, fetchUrl) {
 
   const get = async (key) => {
     const response = await fetchUrl(key, TARGETS[key]);
-    timings.push({ key, ms: response.ms, attempts: response.attempts, status: response.status, rechecked: response.rechecked });
+    timings.push({ key, ms: response.ms, attempts: response.attempts, status: response.status, rechecked: response.rechecked, skipped: response.skipped });
     return response;
   };
 
-  if (wanted.has("home")) results.push(...checkHomepage(await get("home")));
-  if (wanted.has("robots")) results.push(...checkRobots(await get("robots")));
-  if (wanted.has("availability")) results.push(...checkAvailability(await get("availability")));
-  if (wanted.has("scanHealth")) results.push(...checkScanHealth(await get("scanHealth")));
-  if (wanted.has("cyrjHome")) results.push(...checkCyrjHome(await get("cyrjHome")));
-  if (wanted.has("cyrjWorksheet")) results.push(...checkCyrjWorksheet(await get("cyrjWorksheet")));
+  /*
+   * A failure caused by a connection that never happened carries WHERE and WHAT
+   * KIND, so the strike rule can tell "Infomaniak dropped the runner" from "the
+   * page is wrong" without parsing the note. Checks stay pure; the tag is added
+   * here, where the response and its URL are both in hand.
+   */
+  const tagged = (key, response, checkResults) => {
+    if (response.status !== 0) return checkResults;
+    const transport = { host: hostOf(TARGETS[key]), klass: transportKlass(response) };
+    return checkResults.map((r) => (r.ok ? r : { ...r, transport }));
+  };
+  const check = async (key, fn, extra) => {
+    const response = await get(key);
+    results.push(...tagged(key, response, extra === undefined ? fn(response) : fn(response, extra)));
+  };
 
-  if (wanted.has("notFoundEn")) {
-    results.push(...checkNotFoundEn(await get("notFoundEn"), { url: TARGETS.notFoundEn }));
-  }
-  if (wanted.has("notFoundFr")) {
-    results.push(...checkNotFoundFr(await get("notFoundFr"), { url: TARGETS.notFoundFr }));
-  }
+  if (wanted.has("home")) await check("home", checkHomepage);
+  if (wanted.has("robots")) await check("robots", checkRobots);
+  if (wanted.has("availability")) await check("availability", checkAvailability);
+  if (wanted.has("scanHealth")) await check("scanHealth", checkScanHealth);
+  if (wanted.has("cyrjHome")) await check("cyrjHome", checkCyrjHome);
+  if (wanted.has("cyrjWorksheet")) await check("cyrjWorksheet", checkCyrjWorksheet);
+
+  if (wanted.has("notFoundEn")) await check("notFoundEn", checkNotFoundEn, { url: TARGETS.notFoundEn });
+  if (wanted.has("notFoundFr")) await check("notFoundFr", checkNotFoundFr, { url: TARGETS.notFoundFr });
 
   /*
    * ⚠ TWO REQUESTS PER RULE, AND BOTH ARE LOAD-BEARING. The unfollowed one
@@ -561,9 +689,9 @@ async function runPass(suite, fetchUrl) {
        */
       const url = `${rule.origin ?? liveOrigin()}${rule.from}`;
       const first = await fetchUrl(`redirect ${rule.from}`, url, { follow: false });
-      timings.push({ key: `redirect ${rule.from}`, ms: first.ms, attempts: first.attempts, status: first.status, rechecked: first.rechecked });
+      timings.push({ key: `redirect ${rule.from}`, ms: first.ms, attempts: first.attempts, status: first.status, rechecked: first.rechecked, skipped: first.skipped });
       if (first.transportError) {
-        observations.push({ ...rule, transportError: first.transportError });
+        observations.push({ ...rule, transportError: first.transportError, transport: { host: hostOf(url), klass: transportKlass(first) } });
         continue;
       }
       /*
@@ -577,7 +705,16 @@ async function runPass(suite, fetchUrl) {
       }
       observations.push({ ...rule, status: first.status, location: first.location, finalStatus });
     }
-    results.push(...checkRedirects(observations));
+    /*
+     * checkRedirects returns one failure per broken rule but does not say which
+     * observation it came from, so the transport tag is matched back by the
+     * note it writes for an unreachable rule. ⚠ If that note's wording changes
+     * in checks.mjs, this match stops tagging — and strikes.test.mjs fails, which
+     * is what it is there for.
+     */
+    const unreachableNote = (o) => `${o.origin ?? ""}${o.from} could not be reached.`;
+    const byNote = new Map(observations.filter((o) => o.transport).map((o) => [unreachableNote(o), o.transport]));
+    results.push(...checkRedirects(observations).map((r) => (!r.ok && byNote.has(r.note) ? { ...r, transport: byNote.get(r.note) } : r)));
   }
 
   /*
@@ -589,11 +726,9 @@ async function runPass(suite, fetchUrl) {
   if (wanted.has("sitemap") || wanted.has("hidden")) {
     const sitemap = await get("sitemap");
     sitemapUrls = [...sitemap.body.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1].trim());
-    if (wanted.has("sitemap")) results.push(...checkSitemap(sitemap, { floor: SITEMAP_FLOOR }));
+    if (wanted.has("sitemap")) results.push(...tagged("sitemap", sitemap, checkSitemap(sitemap, { floor: SITEMAP_FLOOR })));
   }
-  if (wanted.has("hidden")) {
-    results.push(...checkHiddenPage(await get("hidden"), { sitemapUrls, url: TARGETS.hidden }));
-  }
+  if (wanted.has("hidden")) await check("hidden", checkHiddenPage, { sitemapUrls, url: TARGETS.hidden });
 
   return { results, timings };
 }
@@ -619,12 +754,22 @@ export async function run(
   const allowed = new Set(suite.severities);
 
   const firstSeen = new Map();
+  /* Hosts that failed at the connection level in this pass — see HOST_LEVEL_CODES. */
+  const downFirst = new Map();
   const first = await runPass(suite, async (key, url, options = {}) => {
-    const response = await fetchImpl(url, options);
-    firstSeen.set(cacheKey(url, options), { key, response });
-    if (response.transportError) {
-      log(`  ✗ ${key}: transport failure after ${response.attempts} attempts — ${response.transportError}`);
+    const host = hostOf(url);
+    let response;
+    if (downFirst.has(host)) {
+      response = skippedResponse(host, downFirst.get(host));
+      log(`  ⤼ ${key}: not attempted — ${host} already unreachable in this pass`);
+    } else {
+      response = await fetchImpl(url, options);
+      if (response.transportError) {
+        log(`  ✗ ${key}: transport failure after ${response.attempts} attempts — ${response.transportError}`);
+      }
+      if (hostLevelFailure(response)) downFirst.set(host, response);
     }
+    firstSeen.set(cacheKey(url, options), { key, response });
     return response;
   });
 
@@ -639,17 +784,40 @@ export async function run(
   await sleepImpl(confirmDelayMs);
 
   const recovered = [];
+  const downSecond = new Map();
   const second = await runPass(suite, async (key, url, options = {}) => {
     const seen = firstSeen.get(cacheKey(url, options));
     if (seen && seen.response.status !== 0) return seen.response;
     if (!seen) return fetchImpl(url, options);
 
+    /*
+     * The re-check short-circuits too, independently of the first pass: the
+     * host gets a fresh chance, and only a fresh connection failure closes it
+     * again for the rest of the re-check.
+     */
+    const host = hostOf(url);
+    if (downSecond.has(host)) {
+      const skipped = skippedResponse(host, downSecond.get(host));
+      return {
+        ...skipped,
+        rechecked: true,
+        transportError: `${skipped.transportError}; and ${delayS} s earlier: ${seen.response.transportBrief ?? seen.response.transportError}`,
+      };
+    }
+
     const response = await fetchImpl(url, { ...options, attempts: CONFIRM_ATTEMPTS });
     if (response.status !== 0) {
-      recovered.push({ key, url, status: response.status, firstError: seen.response.transportError });
-      log(`  ↻ ${key}: answered HTTP ${response.status} on the re-check ${delayS} s later — first pass: ${seen.response.transportError}`);
+      /*
+       * ⚠ A URL that was only SKIPPED in the first pass did not "recover" — it
+       * was never tried. Recording it as a blip would invent an event.
+       */
+      if (!seen.response.skipped) {
+        recovered.push({ key, url, status: response.status, firstError: seen.response.transportError });
+        log(`  ↻ ${key}: answered HTTP ${response.status} on the re-check ${delayS} s later — first pass: ${seen.response.transportError}`);
+      }
       return { ...response, rechecked: true };
     }
+    if (hostLevelFailure(response)) downSecond.set(host, response);
     log(`  ✗ ${key}: STILL failing ${delayS} s later — ${response.transportError}`);
     return {
       ...response,
@@ -660,6 +828,76 @@ export async function run(
 
   return { ...second, allowed, recovered };
 }
+
+/*
+ * The strike rule — see INFOMANIAK_HOSTS. Pure: it takes the outcome of a run
+ * and the memory left by the previous run, and returns the outcome with held
+ * failures marked plus the memory to leave for the next run. The CLI does the
+ * file I/O; the tests feed it plain objects.
+ *
+ * ⚠⚠ MISSING MEMORY PAGES, IT NEVER HOLDS. If the previous run's state cannot
+ * be read — first run after deploy, cache evicted, cache step broken — every
+ * failure pages exactly as it did before this rule existed, and the log says
+ * the memory was missing. The tempting default (no memory = first strike =
+ * hold) has a state where caching is silently broken and NOTHING on an
+ * Infomaniak host ever pages again, while every run looks green. A strike rule
+ * that can only fail toward the old behaviour cannot fail silent.
+ *
+ * "Consecutive" means the host also failed on THE IMMEDIATELY PREVIOUS run that
+ * left memory: a host that failed, recovered, and failed again starts over.
+ */
+export function applyStrikes(outcome, previous, { now = new Date().toISOString() } = {}) {
+  const known =
+    previous !== null &&
+    typeof previous === "object" &&
+    previous.version === 1 &&
+    typeof previous.lastRunAt === "string" &&
+    previous.hosts !== null &&
+    typeof previous.hosts === "object";
+
+  const holdable = (r) =>
+    !r.ok && r.transport && INFOMANIAK_HOSTS.has(r.transport.host) && HOLDABLE_CLASSES.has(r.transport.klass);
+
+  const hosts = {};
+  for (const host of new Set(outcome.results.filter(holdable).map((r) => r.transport.host))) {
+    const before = known ? previous.hosts[host] : undefined;
+    const consecutive = Boolean(before && before.lastAt === previous.lastRunAt && Number.isInteger(before.strikes));
+    hosts[host] = {
+      strikes: consecutive ? before.strikes + 1 : 1,
+      firstAt: consecutive ? before.firstAt : now,
+      lastAt: now,
+    };
+  }
+
+  const results = outcome.results.map((r) => {
+    if (!holdable(r)) return r;
+    const { strikes, firstAt } = hosts[r.transport.host];
+    const need = STRIKES_TO_PAGE[r.severity] ?? STRIKES_TO_PAGE[PAGE];
+    if (known && strikes < need) return { ...r, held: true, strikes, need };
+    return {
+      ...r,
+      strikes,
+      need,
+      observed: known
+        ? `${r.observed} · unreachable on ${strikes} consecutive runs since ${firstAt}`
+        : `${r.observed} · (strike memory missing, so paging at once as before the two-strike rule)`,
+    };
+  });
+
+  return {
+    ...outcome,
+    results,
+    strikeMemory: known ? "loaded" : "missing",
+    nextStrikeState: { version: 1, lastRunAt: now, hosts },
+  };
+}
+
+/* Held failures the suite would otherwise act on. Shared by report, alert and clear bodies. */
+const heldOf = ({ results, allowed }) => results.filter((r) => !r.ok && r.held && allowed.has(r.severity));
+
+const heldLine = (r) =>
+  `${r.severity === PAGE ? "PAGE" : "WARN"}  ${r.id}: ${r.note} — held, strike ${r.strikes} of ${r.need} ` +
+  `(${r.transport.host} unreachable from the runner; pages if still unreachable on run ${r.need})`;
 
 /* ------------------------------------------------------------------------ *
  * Annotations — getting the diagnosis into the alert itself
@@ -740,8 +978,10 @@ export function annotation(failure, suiteName) {
  * whole diagnosis — `ticket=off` is not a symptom to investigate, it is the
  * answer.
  */
-export function report({ results, timings, allowed, recovered = [] }, suiteName) {
-  const failures = results.filter((r) => !r.ok && allowed.has(r.severity));
+export function report({ results, timings, allowed, recovered = [], strikeMemory }, suiteName) {
+  /* ⚠ A HELD failure is not a failure for the exit code — see applyStrikes. It is printed below, never dropped. */
+  const failures = results.filter((r) => !r.ok && !r.held && allowed.has(r.severity));
+  const held = heldOf({ results, allowed });
   const pages = failures.filter((r) => r.severity === PAGE);
   const warns = failures.filter((r) => r.severity === WARN);
   const passes = results.filter((r) => r.ok);
@@ -814,6 +1054,17 @@ export function report({ results, timings, allowed, recovered = [] }, suiteName)
     console.log(`  ↻ ${r.key}: failed at the transport layer, then answered HTTP ${r.status} on the re-check`);
     console.log(`          first pass: ${r.firstError}`);
   }
+  if (strikeMemory === "missing") {
+    console.log(
+      `  ⚠ STRIKE MEMORY MISSING — the previous run's state could not be read, so Infomaniak connection\n` +
+        `    failures page at once this run, as they did before the two-strike rule. Expected on the first\n` +
+        `    run after a deploy; on every run it means the cache step is broken.`,
+    );
+  }
+  for (const r of held) {
+    console.log(`  ⏸ ${heldLine(r)}`);
+    console.log(`          observed: ${r.observed}`);
+  }
   for (const failure of warns) {
     console.log(`  ⚠ WARN  ${failure.id}: ${failure.note}`);
     console.log(`          observed: ${failure.observed}`);
@@ -836,6 +1087,16 @@ export function report({ results, timings, allowed, recovered = [] }, suiteName)
    * defeated through the mail instead of through the exit code.
    */
   for (const failure of [...pages, ...warns]) console.log(annotation(failure, suiteName));
+  /*
+   * A held failure is annotated as a NOTICE: visible on the run page, not red,
+   * so a green run that absorbed a strike still shows that it did.
+   */
+  for (const r of held) {
+    console.log(
+      `::notice title=${escapeProperty(`HELD ${r.id} · strike ${r.strikes} of ${r.need} · suite ${suiteName}`)}::` +
+        escapeData(`${r.note}\nobserved: ${observedOf(r)}`),
+    );
+  }
 
   console.log(
     `\n  timings (recorded, NOT asserted on — no threshold until a week of warm samples exists):`,
@@ -897,7 +1158,8 @@ const ALERT_SLUG = (suiteName) => `standpoint-probe-${suiteName}`;
  * by someone who was doing something else — not parsed.
  */
 export function alertBody({ results, allowed }, suiteName, env = process.env) {
-  const failures = results.filter((r) => !r.ok && allowed.has(r.severity));
+  const failures = results.filter((r) => !r.ok && !r.held && allowed.has(r.severity));
+  const held = heldOf({ results, allowed });
   const lines = [];
 
   lines.push(`standpoint-monitors · suite ${suiteName} · ${failures.length} failure(s)`);
@@ -906,6 +1168,12 @@ export function alertBody({ results, allowed }, suiteName, env = process.env) {
   for (const failure of failures) {
     lines.push(`${failure.severity === PAGE ? "PAGE" : "WARN"}  ${failure.id}: ${failure.note}`);
     lines.push(`      observed: ${observedOf(failure)}`);
+  }
+  /* Context, not the alert: what else this run saw but is still holding. */
+  if (held.length) {
+    lines.push("");
+    lines.push(`also held (not yet paging):`);
+    for (const r of held) lines.push(heldLine(r));
   }
 
   /*
@@ -929,12 +1197,25 @@ export function alertBody({ results, allowed }, suiteName, env = process.env) {
  * answered on the re-check. healthchecks stores it against the OK event and
  * sends no mail for it — which is exactly the weight a blip deserves.
  */
-export function clearBody({ recovered = [] }, suiteName) {
-  if (recovered.length === 0) return "";
-  const lines = [`standpoint-monitors · suite ${suiteName} · clean, after ${recovered.length} re-check(s)`, ""];
+export function clearBody({ recovered = [], results = [], allowed = new Set() }, suiteName) {
+  /*
+   * Since 2026-12-31 a clean run can also carry HELD failures (first strike on
+   * an Infomaniak host). They go here so healthchecks' event list keeps a
+   * record of every strike without anybody being mailed.
+   */
+  const held = heldOf({ results, allowed });
+  if (recovered.length === 0 && held.length === 0) return "";
+  const parts = [];
+  if (recovered.length) parts.push(`after ${recovered.length} re-check(s)`);
+  if (held.length) parts.push(`${held.length} failure(s) held`);
+  const lines = [`standpoint-monitors · suite ${suiteName} · clean, ${parts.join(", ")}`, ""];
   for (const r of recovered) {
     lines.push(`RECOVERED  ${r.key}: answered HTTP ${r.status} on the re-check`);
     lines.push(`      first pass: ${r.firstError}`);
+  }
+  for (const r of held) {
+    lines.push(`HELD  ${heldLine(r)}`);
+    lines.push(`      observed: ${observedOf(r)}`);
   }
   return lines.join("\n");
 }
@@ -1126,7 +1407,39 @@ if (isCli) {
 
   const wantsAlert = args.includes("--alert");
 
-  const outcome = await run(suiteName);
+  /*
+   * --strikes turns the two-strike rule on (fast and daily workflows). The
+   * memory file is restored and saved by actions/cache around this step; see
+   * the workflow. Without the flag the rule is OFF and nothing is held — the
+   * weekly suite runs as it always did.
+   */
+  const wantsStrikes = args.includes("--strikes");
+  const strikeFile = process.env.STRIKE_STATE_FILE || path.join(".state", `strikes-${suiteName}.json`);
+  let previousStrikes = null;
+  if (wantsStrikes) {
+    try {
+      previousStrikes = JSON.parse(fs.readFileSync(strikeFile, "utf8"));
+    } catch (error) {
+      console.log(`  strike memory: none read from ${strikeFile} (${error.code ?? error.name}: ${error.message.split("\n")[0]})`);
+    }
+  }
+
+  let outcome = await run(suiteName);
+  if (wantsStrikes) {
+    outcome = applyStrikes(outcome, previousStrikes);
+    /*
+     * Written BEFORE the report and the pings, so no early exit added later can
+     * skip it. A write failure is loud but changes nothing else: the next run
+     * then finds no memory and pages as before, which is the safe side.
+     */
+    try {
+      fs.mkdirSync(path.dirname(strikeFile), { recursive: true });
+      fs.writeFileSync(strikeFile, `${JSON.stringify(outcome.nextStrikeState, null, 2)}\n`);
+      console.log(`  strike memory: written to ${strikeFile} — ${Object.keys(outcome.nextStrikeState.hosts).length} host(s) on a strike`);
+    } catch (error) {
+      console.error(`  ✗ strike memory could NOT be written to ${strikeFile}: ${error.message} — the next run will page at once`);
+    }
+  }
   const code = report(outcome, suiteName);
 
   /*

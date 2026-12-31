@@ -165,6 +165,22 @@ jobs:
         with:
           node-version: "22"
 
+      # ⚠ STRIKE MEMORY — added 2026-12-31 [claim-9d1f]. The two-strike rule for
+      # Infomaniak connection failures (see probe.mjs, INFOMANIAK_HOSTS) needs to
+      # know what the PREVIOUS run saw, and runs share nothing. actions/cache is
+      # the smallest store that needs no extra permission and no secret.
+      # Cache keys are immutable, so every run SAVES under its own key and the
+      # next run RESTORES the newest one by prefix.
+      # ⚠ If this step ever finds nothing (first run, cache evicted, step broken),
+      # probe.mjs PAGES AT ONCE as before the rule and says so in the log. It can
+      # only fail toward the old behaviour, never toward silence.
+      - name: Restore strike memory
+        uses: actions/cache/restore@v6
+        with:
+          path: .state
+          key: strikes-fast-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: strikes-fast-
+
       # No `npm ci`. There are no dependencies, deliberately — see README.
       # A monitor that can be broken by a supply-chain update is a monitor
       # that will be broken on the morning you need it.
@@ -187,4 +203,13 @@ jobs:
           DEADMAN_URL_FAST: ${{ secrets.DEADMAN_URL_FAST }}
           DEADMAN_URL: ${{ secrets.DEADMAN_URL }}
           HC_PING_KEY: ${{ secrets.HC_PING_KEY }}
-        run: node probe.mjs --suite fast --deadman --alert
+        run: node probe.mjs --suite fast --deadman --alert --strikes
+
+      # always(): the memory is most needed after a FAILING run, which is exactly
+      # when a plain step would be skipped.
+      - name: Save strike memory
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .state
+          key: strikes-fast-${{ github.run_id }}-${{ github.run_attempt }}

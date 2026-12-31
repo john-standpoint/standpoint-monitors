@@ -39,6 +39,11 @@ jobs:
     # failed target. Fast worst case, every target timing out twice:
     # 4 x (3 x 20 s + 2 x 4 s) + 60 s + 4 x 20 s = ~7 min. A job killed by this
     # limit sends NO alert body at all, so the limit must sit above the probe.
+    # ⚠ That arithmetic did not hold: on 16 and 17 Dec 2026 Infomaniak dropped the
+    # runner for the whole run, all ~26 URLs on that server were each retried in
+    # turn, and the job was KILLED here, twice, with no alert. Since 2026-12-31
+    # [claim-9d1f] the probe stops at the server after the first connection
+    # failure, so a dropped host now costs one fetch per pass, not one per URL.
     timeout-minutes: 10
 
     steps:
@@ -47,6 +52,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
+
+      # ⚠ STRIKE MEMORY — added 2026-12-31 [claim-9d1f]. The two-strike rule for
+      # Infomaniak connection failures (see probe.mjs, INFOMANIAK_HOSTS) needs to
+      # know what the PREVIOUS run saw, and runs share nothing. actions/cache is
+      # the smallest store that needs no extra permission and no secret.
+      # Cache keys are immutable, so every run SAVES under its own key and the
+      # next run RESTORES the newest one by prefix.
+      # ⚠ If this step ever finds nothing (first run, cache evicted, step broken),
+      # probe.mjs PAGES AT ONCE as before the rule and says so in the log. It can
+      # only fail toward the old behaviour, never toward silence.
+      - name: Restore strike memory
+        uses: actions/cache/restore@v6
+        with:
+          path: .state
+          key: strikes-daily-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: strikes-daily-
 
       # ⚠⚠ --deadman IS HERE AS OF 2026-08-31, AND THE OLD COMMENT SAYING IT MUST
       # NOT BE WAS RIGHT ABOUT THE HAZARD AND WRONG ABOUT THE REMEDY.
@@ -85,4 +106,13 @@ jobs:
         env:
           DEADMAN_URL_DAILY: ${{ secrets.DEADMAN_URL_DAILY }}
           HC_PING_KEY: ${{ secrets.HC_PING_KEY }}
-        run: node probe.mjs --suite daily --deadman --alert
+        run: node probe.mjs --suite daily --deadman --alert --strikes
+
+      # always(): the memory is most needed after a FAILING run, which is exactly
+      # when a plain step would be skipped.
+      - name: Save strike memory
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: .state
+          key: strikes-daily-${{ github.run_id }}-${{ github.run_attempt }}
